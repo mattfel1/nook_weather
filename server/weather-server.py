@@ -126,7 +126,7 @@ def fetch_weather():
         "relative_humidity_2m,uv_index"
         "&hourly=temperature_2m,precipitation_probability"
         "&daily=temperature_2m_max,temperature_2m_min,weather_code,"
-        "precipitation_probability_max"
+        "precipitation_probability_max,sunrise,sunset"
         "&forecast_days=3&timezone=auto"
     )
     with urllib.request.urlopen(url, timeout=15) as r:
@@ -211,6 +211,53 @@ def day_name(date_str, idx):
 def time_now_str():
     now = datetime.now()
     return now.strftime("%I:%M%p").lstrip("0").lower()
+
+
+def fmt_clock(iso):
+    """'2026-12-12T07:31' -> '7:31a'"""
+    try:
+        t = datetime.strptime(iso[:16], "%Y-%m-%dT%H:%M")
+    except (TypeError, ValueError):
+        return "--"
+    h12 = t.hour % 12 or 12
+    return f"{h12}:{t.minute:02d}{'a' if t.hour < 12 else 'p'}"
+
+
+def _sun_glyph(draw, cx, base_y, r, up):
+    """Half sun on a horizon line with an up/down arrow above it."""
+    draw.line((cx - r * 1.4, base_y, cx + r * 1.4, base_y), fill=0, width=2)
+    draw.arc((cx - r, base_y - r, cx + r, base_y + r), 180, 360, fill=0, width=2)
+    ay0, ay1 = base_y - r - 2, base_y - r * 2.1
+    tip, tail = (ay1, ay0) if up else (ay0, ay1)
+    draw.line((cx, ay0, cx, ay1), fill=0, width=2)
+    d = 4 if up else -4
+    draw.line((cx - 4, tip + d, cx, tip), fill=0, width=2)
+    draw.line((cx + 4, tip + d, cx, tip), fill=0, width=2)
+
+
+def draw_sun_times(draw, cx, y, daily, size=20):
+    """Draw '[rise] 7:31a   [set] 4:22p' centered on cx, top at y."""
+    try:
+        rise = fmt_clock(daily["sunrise"][0])
+        sset = fmt_clock(daily["sunset"][0])
+    except (KeyError, IndexError):
+        return
+    f = load_font(size, bold=True)
+    asc = f.getmetrics()[0]
+    r = size * 0.38
+    icon_w = r * 2.8
+    pad, gap = 5, size
+    w_rise, w_set = text_w(draw, rise, f), text_w(draw, sset, f)
+    total = icon_w + pad + w_rise + gap + icon_w + pad + w_set
+    x = cx - total / 2
+    base = y + asc
+    _sun_glyph(draw, x + icon_w / 2, base, r, up=True)
+    x += icon_w + pad
+    draw.text((x, y), rise, fill=0, font=f)
+    x += w_rise + gap
+    _sun_glyph(draw, x + icon_w / 2, base, r, up=False)
+    x += icon_w + pad
+    draw.text((x, y), sset, fill=0, font=f)
 
 
 def current_hour_index(hourly_times):
@@ -348,6 +395,10 @@ def render_portrait(data, aqi=None):
     tw = text_w(draw, ts, f_time)
     draw.text((W - tw - 8, 2), ts, fill=0, font=f_time)
 
+    # Sunrise / sunset in the gap between city and clock
+    city_r = 6 + text_w(draw, LABEL, load_font(20))
+    draw_sun_times(draw, (city_r + (W - tw - 8)) / 2, 10, d, size=20)
+
     # --- Current conditions block ---
     draw_icon(draw, c["weather_code"], W / 2 - 200, 155, 55)
     draw_text_centered(draw, W / 2 + 30, 60,
@@ -443,6 +494,9 @@ def render_landscape(data, aqi=None):
     uv = c.get("uv_index", 0) or 0
     # UV + AQI on shared baseline (scaled down for landscape's tighter column)
     draw_uv_aqi(draw, lx, 445, uv, aqi, scale=0.7)
+
+    # Sunrise / sunset under UV/AQI
+    draw_sun_times(draw, lx, 490, d, size=22)
 
     # Divider between left/middle
     draw.rectangle((310, 55, 312, H - 30), fill=0)

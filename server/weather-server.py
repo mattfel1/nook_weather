@@ -95,10 +95,7 @@ def draw_icon(draw, code, cx, cy, r):
             x2, y2 = cx + math.cos(a) * r * 0.9,  cy + math.sin(a) * r * 0.9
             draw.line((x1, y1, x2, y2), fill=0, width=width)
     elif 71 <= code <= 86:
-        for i in range(6):
-            a = (i / 6) * math.pi * 2
-            x2, y2 = cx + math.cos(a) * r * 0.8, cy + math.sin(a) * r * 0.8
-            draw.line((cx, cy, x2, y2), fill=0, width=width)
+        _snowflake(draw, cx, cy, r * 0.85, width)
     elif (51 <= code <= 67) or (80 <= code <= 82) or code >= 95:
         _cloud(draw, cx, cy - r * 0.2, r * 0.7, width)
         for i in (-1, 0, 1):
@@ -107,6 +104,26 @@ def draw_icon(draw, code, cx, cy, r):
                       fill=0, width=width)
     else:
         _cloud(draw, cx, cy, r * 0.8, width)
+
+
+def _snowflake(draw, cx, cy, r, width):
+    """Six vertical/diagonal arms, each with two pairs of V branches.
+    Small flakes get thinner lines and one branch pair so they don't blob."""
+    small = r < 25
+    if small:
+        width = 2
+    branches = ((0.55, 0.35),) if small else ((0.45, 0.32), (0.72, 0.22))
+    for i in range(6):
+        a = math.pi / 2 + i * math.pi / 3          # start pointing straight up
+        ux, uy = math.cos(a), -math.sin(a)
+        draw.line((cx, cy, cx + ux * r, cy + uy * r), fill=0, width=width)
+        for pos, ln in branches:
+            bx, by = cx + ux * r * pos, cy + uy * r * pos
+            for side in (-1, 1):
+                b = a + side * math.pi / 4
+                draw.line((bx, by,
+                           bx + math.cos(b) * r * ln, by - math.sin(b) * r * ln),
+                          fill=0, width=width)
 
 
 def _cloud(draw, cx, cy, r, width):
@@ -126,7 +143,8 @@ def fetch_weather():
         "relative_humidity_2m,uv_index"
         "&hourly=temperature_2m,precipitation_probability"
         "&daily=temperature_2m_max,temperature_2m_min,weather_code,"
-        "precipitation_probability_max,sunrise,sunset"
+        "precipitation_probability_max,sunrise,sunset,"
+        "snowfall_sum,rain_sum,showers_sum"
         "&forecast_days=3&timezone=auto"
     )
     with urllib.request.urlopen(url, timeout=15) as r:
@@ -198,6 +216,40 @@ def draw_uv_aqi(draw, cx, baseline_y, uv, aqi, scale=1.0):
               uv_text, fill=0, font=uv_font)
     draw.text((left + uv_w + gap, baseline_y - aqi_asc),
               aqi_text, fill=0, font=aqi_font)
+
+
+def _amt(v):
+    return f"{v:.0f}" if v >= 1 else f"{v:.1f}"
+
+
+def precip_amount_parts(daily, i):
+    """['4cm snow'], ['6mm rain'], ['2cm snow', '3mm rain'], or [].
+    Open-Meteo gives snowfall in cm and rain/showers in mm."""
+    def get(k):
+        try:
+            return daily[k][i] or 0
+        except (KeyError, IndexError):
+            return 0
+    snow = get("snowfall_sum")
+    rain = get("rain_sum") + get("showers_sum")
+    parts = []
+    if snow >= 0.1:
+        parts.append(f"{_amt(snow)}cm snow")
+    if rain >= 0.5:
+        parts.append(f"{_amt(rain)}mm rain")
+    return parts
+
+
+def precip_lines(daily, i):
+    """Lines for the forecast precip slot. With an expected amount the
+    chance rides along on the first line: ['4cm snow \u00B7 60%'].
+    Mixed days put rain on a second line. Dry days: ['20% precip']."""
+    prob = daily["precipitation_probability_max"][i] or 0
+    parts = precip_amount_parts(daily, i)
+    if not parts:
+        return [f"{prob}% precip"], False
+    parts[0] = f"{parts[0]} \u00B7 {prob}%"
+    return parts, True
 
 
 def day_name(date_str, idx):
@@ -456,8 +508,11 @@ def render_portrait(data, aqi=None):
         cursor += w_sep
         draw.text((cursor, y_min), min_txt, fill=0, font=f_min)
 
-        prob = d["precipitation_probability_max"][i] or 0
-        draw_text_centered(draw, cx, 770, f"{prob}% precip", load_font(16))
+        lines, has_amt = precip_lines(d, i)
+        f_p = load_font(16, bold=has_amt)
+        y0 = 770 if len(lines) == 1 else 762
+        for j, line in enumerate(lines):
+            draw_text_centered(draw, cx, y0 + j * 18, line, f_p)
 
     return img
 
@@ -521,9 +576,10 @@ def render_landscape(data, aqi=None):
                   f"{round(d['temperature_2m_max'][i])}\u00B0/"
                   f"{round(d['temperature_2m_min'][i])}\u00B0",
                   fill=0, font=load_font(26, bold=True))
-        prob = d["precipitation_probability_max"][i] or 0
-        draw.text((rx + 5, cy + 15), f"{prob}% precip",
-                  fill=0, font=load_font(16))
+        lines, has_amt = precip_lines(d, i)
+        f_p = load_font(16, bold=has_amt)
+        for j, line in enumerate(lines):
+            draw.text((rx + 5, cy + 15 + j * 18), line, fill=0, font=f_p)
 
     return img
 

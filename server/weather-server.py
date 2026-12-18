@@ -223,7 +223,7 @@ def _amt(v):
 
 
 def precip_amount_parts(daily, i):
-    """['4cm snow'], ['6mm rain'], ['2cm snow', '3mm rain'], or [].
+    """[('4cm', 'snow')], [('6mm', 'rain')], both, or [].
     Open-Meteo gives snowfall in cm and rain/showers in mm."""
     def get(k):
         try:
@@ -234,22 +234,68 @@ def precip_amount_parts(daily, i):
     rain = get("rain_sum") + get("showers_sum")
     parts = []
     if snow >= 0.1:
-        parts.append(f"{_amt(snow)}cm snow")
+        parts.append((f"{_amt(snow)}cm", "snow"))
     if rain >= 0.5:
-        parts.append(f"{_amt(rain)}mm rain")
+        parts.append((f"{_amt(rain)}mm", "rain"))
     return parts
 
 
 def precip_lines(daily, i):
-    """Lines for the forecast precip slot. With an expected amount the
-    chance rides along on the first line: ['4cm snow \u00B7 60%'].
-    Mixed days put rain on a second line. Dry days: ['20% precip']."""
+    """Lines of runs for the forecast precip slot. A run is ('text', str)
+    or ('snow'|'rain', None) for a tiny glyph. With an expected amount the
+    chance rides on the first line: 4cm [flake] . 60%. Mixed days put rain
+    on a second line. Dry days: '20% precip'."""
     prob = daily["precipitation_probability_max"][i] or 0
     parts = precip_amount_parts(daily, i)
     if not parts:
-        return [f"{prob}% precip"], False
-    parts[0] = f"{parts[0]} \u00B7 {prob}%"
-    return parts, True
+        return [[("text", f"{prob}% precip")]], False
+    lines = [[("text", amt + " "), (kind, None)] for amt, kind in parts]
+    lines[0].append(("text", f" \u00B7 {prob}%"))
+    return lines, True
+
+
+def _raindrop(draw, cx, cy, r):
+    """Filled teardrop, point up."""
+    draw.ellipse((cx - r, cy - r * 0.2, cx + r, cy + r * 1.8), fill=0)
+    draw.polygon([(cx, cy - r * 1.6), (cx - r * 0.95, cy + r * 0.6),
+                  (cx + r * 0.95, cy + r * 0.6)], fill=0)
+
+
+def _tiny_flake(draw, cx, cy, r):
+    """Six arms with a short fork at each tip; legible at ~16px."""
+    for k in range(6):
+        a = math.pi / 2 + k * math.pi / 3
+        ux, uy = math.cos(a), -math.sin(a)
+        tx, ty = cx + ux * r, cy + uy * r
+        draw.line((cx, cy, tx, ty), fill=0, width=2)
+        mx, my = cx + ux * r * 0.55, cy + uy * r * 0.55
+        for side in (-1, 1):
+            bb = a + side * math.pi / 4
+            draw.line((mx, my, mx + math.cos(bb) * r * 0.4,
+                       my - math.sin(bb) * r * 0.4), fill=0, width=1)
+
+
+def _runs_width(draw, runs, font):
+    gw = font.size * 1.1
+    return sum(text_w(draw, v, font) if k == "text" else gw for k, v in runs)
+
+
+def draw_runs(draw, x, y, runs, font):
+    """Draw text + glyph runs left-aligned at (x, y)."""
+    gw = font.size * 1.1
+    asc = font.getmetrics()[0]
+    mid = y + asc * 0.58
+    for kind, val in runs:
+        if kind == "text":
+            draw.text((x, y), val, fill=0, font=font)
+            x += text_w(draw, val, font)
+        else:
+            r = font.size * 0.5
+            if kind == "snow":
+                _tiny_flake(draw, x + gw / 2, mid, r)
+            else:
+                _raindrop(draw, x + gw / 2, mid - r * 0.35, r * 0.5)
+            x += gw
 
 
 def day_name(date_str, idx):
@@ -512,7 +558,8 @@ def render_portrait(data, aqi=None):
         f_p = load_font(16, bold=has_amt)
         y0 = 770 if len(lines) == 1 else 762
         for j, line in enumerate(lines):
-            draw_text_centered(draw, cx, y0 + j * 18, line, f_p)
+            draw_runs(draw, cx - _runs_width(draw, line, f_p) / 2,
+                      y0 + j * 18, line, f_p)
 
     return img
 
@@ -579,7 +626,7 @@ def render_landscape(data, aqi=None):
         lines, has_amt = precip_lines(d, i)
         f_p = load_font(16, bold=has_amt)
         for j, line in enumerate(lines):
-            draw.text((rx + 5, cy + 15 + j * 18), line, fill=0, font=f_p)
+            draw_runs(draw, rx + 5, cy + 15 + j * 18, line, f_p)
 
     return img
 

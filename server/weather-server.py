@@ -94,7 +94,7 @@ def draw_icon(draw, code, cx, cy, r):
             x1, y1 = cx + math.cos(a) * r * 0.65, cy + math.sin(a) * r * 0.65
             x2, y2 = cx + math.cos(a) * r * 0.9,  cy + math.sin(a) * r * 0.9
             draw.line((x1, y1, x2, y2), fill=0, width=width)
-    elif 71 <= code <= 86:
+    elif (71 <= code <= 77) or code in (85, 86):
         _snowflake(draw, cx, cy, r * 0.85, width)
     elif (51 <= code <= 67) or (80 <= code <= 82) or code >= 95:
         _cloud(draw, cx, cy - r * 0.2, r * 0.7, width)
@@ -298,6 +298,55 @@ def draw_runs(draw, x, y, runs, font):
             x += gw
 
 
+def daily_icon_code(daily, i):
+    """Open-Meteo's daily weather_code is the most severe hourly code, and
+    any snow code outranks rain, so one snowy hour on a rainy day gives a
+    snowflake. Flip snow -> rain when rain clearly dominates. 1cm of snow
+    is roughly 1mm of water, so compare rain mm against snow cm."""
+    code = daily["weather_code"][i]
+    is_snow = (71 <= code <= 77) or code in (85, 86)
+    if not is_snow:
+        return code
+    def get(k):
+        try:
+            return daily[k][i] or 0
+        except (KeyError, IndexError):
+            return 0
+    snow = get("snowfall_sum")
+    rain = get("rain_sum") + get("showers_sum")
+    if rain > snow:
+        return 63
+    return code
+
+
+def day_hourly_temps(hourly, date_str):
+    """The 24 hourly temps for one date (YYYY-MM-DD), Nones dropped."""
+    return [t for tm, t in zip(hourly["time"], hourly["temperature_2m"])
+            if tm.startswith(date_str) and t is not None]
+
+
+def draw_sparkline(draw, x, y, w, h, temps, mark_now=False):
+    """Unlabeled midnight-to-midnight temp line. Dots on the high and low
+    so you can see when they happen; a dashed tick marks 'now' on today."""
+    if len(temps) < 2:
+        return
+    lo, hi = min(temps), max(temps)
+    span = max(hi - lo, 1)
+    step = w / (len(temps) - 1)
+    pts = [(x + k * step, y + h - (t - lo) / span * h)
+           for k, t in enumerate(temps)]
+    draw.line(pts, fill=0, width=2, joint="curve")
+    for t_target in (hi, lo):
+        px, py = pts[temps.index(t_target)]
+        draw.ellipse((px - 3, py - 3, px + 3, py + 3), fill=0)
+    if mark_now:
+        now = datetime.now()
+        nx = x + (now.hour + now.minute / 60) / 23 * w
+        nx = min(max(nx, x), x + w)
+        for yy in range(int(y), int(y + h), 4):
+            draw.line((nx, yy, nx, yy + 1), fill=0, width=1)
+
+
 def day_name(date_str, idx):
     if idx == 0:
         return "Today"
@@ -385,7 +434,7 @@ def draw_hourly_chart(draw, x, y, w, h, hourly, start_idx, hours):
 
     pad_left, pad_right = 28, 28
     pad_top, pad_bottom = 18, 26
-    bar_band_h = 22
+    bar_band_frac = 0.75                # 100% bar = 75% of plot height
     plot_x0 = x + pad_left
     plot_x1 = x + w - pad_right
     plot_y0 = y + pad_top
@@ -397,8 +446,11 @@ def draw_hourly_chart(draw, x, y, w, h, hourly, start_idx, hours):
         mid = (tmax + tmin) / 2
         tmin, tmax = mid - 2, mid + 2
 
+    # Bars are tall now and may overlap the temp line; the line and labels
+    # get a white halo so they stay readable on top of a black bar.
+    bar_band_h = bar_band_frac * (plot_y1 - plot_y0)
     line_band_y0 = plot_y0
-    line_band_y1 = plot_y1 - bar_band_h - 2
+    line_band_y1 = plot_y1 - 24
 
     def temp_to_y(t):
         frac = (t - tmin) / (tmax - tmin)
@@ -408,7 +460,7 @@ def draw_hourly_chart(draw, x, y, w, h, hourly, start_idx, hours):
     step = plot_w / (n - 1)
 
     # Precip bars
-    bar_w = step * 0.55
+    bar_w = step * 0.75
     for i, p in enumerate(probs):
         cx = plot_x0 + i * step
         bh = (p / 100.0) * bar_band_h
@@ -425,24 +477,37 @@ def draw_hourly_chart(draw, x, y, w, h, hourly, start_idx, hours):
     # Temp line + dots
     pts = [(plot_x0 + i * step, temp_to_y(t)) for i, t in enumerate(temps)]
     for i in range(len(pts) - 1):
+        draw.line((pts[i], pts[i + 1]), fill=255, width=9)
+    for px, py in pts:
+        draw.ellipse((px - 6, py - 6, px + 6, py + 6), fill=255)
+    for i in range(len(pts) - 1):
         draw.line((pts[i], pts[i + 1]), fill=0, width=3)
     for px, py in pts:
         draw.ellipse((px - 3, py - 3, px + 3, py + 3), fill=0)
 
     # Per-hour temperature + precip % labels
     f_val = load_font(12, bold=True)
-    f_precip = load_font(11)
+    f_precip = load_font(11, bold=True)
     for i, (px, py) in enumerate(pts):
         t_label = f"{round(temps[i])}\u00B0"
         tw = text_w(draw, t_label, f_val)
-        draw.text((px - tw / 2, py - 18), t_label, fill=0, font=f_val)
+        draw.text((px - tw / 2, py - 18), t_label, fill=0, font=f_val,
+                  stroke_width=2, stroke_fill=255)
         p = probs[i]
         if p and p >= 1:
             p_label = f"{int(p)}%"
             pw = text_w(draw, p_label, f_precip)
             bh = (p / 100.0) * bar_band_h
-            draw.text((px - pw / 2, plot_y1 - bh - 13),
-                      p_label, fill=0, font=f_precip)
+            if bh >= 18:   # tall bar: white label inside, at the bottom
+                if pw > bar_w - 2:        # narrow bars (landscape): drop '%'
+                    p_label = str(int(p))
+                    pw = text_w(draw, p_label, f_precip)
+                draw.text((px - pw / 2, plot_y1 - 16),
+                          p_label, fill=255, font=f_precip)
+            else:
+                draw.text((px - pw / 2, plot_y1 - bh - 13),
+                          p_label, fill=0, font=f_precip,
+                          stroke_width=2, stroke_fill=255)
 
     # Hour labels along the bottom (12h am/pm) with collision avoidance
     f_hr = load_font(13)
@@ -531,7 +596,9 @@ def render_portrait(data, aqi=None):
         cx = col_w * i + col_w / 2
         draw_text_centered(draw, cx, 580, day_name(d["time"][i], i),
                            load_font(28, bold=True))
-        draw_icon(draw, d["weather_code"][i], cx, 660, 36)
+        draw_icon(draw, daily_icon_code(d, i), cx - 52, 660, 30)
+        draw_sparkline(draw, cx - 12, 638, 88, 44,
+                       day_hourly_temps(h, d["time"][i]), mark_now=(i == 0))
 
         # Inline max/min: max bigger and sitting higher, min smaller and lower.
         max_txt = f"{round(d['temperature_2m_max'][i])}\u00B0"
@@ -618,7 +685,9 @@ def render_landscape(data, aqi=None):
         cy = 55 + row_h * i + row_h / 2
         draw.text((rx + 5, cy - 55), day_name(d["time"][i], i),
                   fill=0, font=load_font(24, bold=True))
-        draw_icon(draw, d["weather_code"][i], rx + rw - 25, cy - 25, 20)
+        draw_icon(draw, daily_icon_code(d, i), rx + rw - 25, cy - 25, 20)
+        draw_sparkline(draw, rx + 8, cy + 58, rw - 20, 22,
+                       day_hourly_temps(h, d["time"][i]), mark_now=(i == 0))
         draw.text((rx + 5, cy - 25),
                   f"{round(d['temperature_2m_max'][i])}\u00B0/"
                   f"{round(d['temperature_2m_min'][i])}\u00B0",

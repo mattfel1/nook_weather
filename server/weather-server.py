@@ -325,18 +325,19 @@ def day_hourly_temps(hourly, date_str):
             if tm.startswith(date_str) and t is not None]
 
 
-def draw_sparkline(draw, x, y, w, h, temps, mark_now=False):
+def draw_sparkline(draw, x, y, w, h, temps, mark_now=False, lo=None, hi=None):
     """Unlabeled midnight-to-midnight temp line. Dots on the high and low
     so you can see when they happen; a dashed tick marks 'now' on today."""
     if len(temps) < 2:
         return
-    lo, hi = min(temps), max(temps)
+    lo = min(temps) if lo is None else lo
+    hi = max(temps) if hi is None else hi
     span = max(hi - lo, 1)
     step = w / (len(temps) - 1)
     pts = [(x + k * step, y + h - (t - lo) / span * h)
            for k, t in enumerate(temps)]
     draw.line(pts, fill=0, width=2, joint="curve")
-    for t_target in (hi, lo):
+    for t_target in (max(temps), min(temps)):
         px, py = pts[temps.index(t_target)]
         draw.ellipse((px - 3, py - 3, px + 3, py + 3), fill=0)
     if mark_now:
@@ -345,6 +346,13 @@ def draw_sparkline(draw, x, y, w, h, temps, mark_now=False):
         nx = min(max(nx, x), x + w)
         for yy in range(int(y), int(y + h), 4):
             draw.line((nx, yy, nx, yy + 1), fill=0, width=1)
+
+
+def forecast_temp_range(hourly, daily):
+    """Shared lo/hi across the 3 forecast days so sparklines compare."""
+    allt = [t for i in range(3)
+            for t in day_hourly_temps(hourly, daily["time"][i])]
+    return (min(allt), max(allt)) if allt else (None, None)
 
 
 def day_name(date_str, idx):
@@ -588,6 +596,7 @@ def render_portrait(data, aqi=None):
     draw.rectangle((40, 560, W - 40, 562), fill=0)
 
     # --- 3-day forecast ---
+    f_lo, f_hi = forecast_temp_range(h, d)
     col_w = W / 3
     f_max = load_font(38, bold=True)
     f_sep = load_font(28)
@@ -598,7 +607,8 @@ def render_portrait(data, aqi=None):
                            load_font(28, bold=True))
         draw_icon(draw, daily_icon_code(d, i), cx - 52, 660, 30)
         draw_sparkline(draw, cx - 12, 638, 88, 44,
-                       day_hourly_temps(h, d["time"][i]), mark_now=(i == 0))
+                       day_hourly_temps(h, d["time"][i]), mark_now=(i == 0),
+                       lo=f_lo, hi=f_hi)
 
         # Inline max/min: max bigger and sitting higher, min smaller and lower.
         max_txt = f"{round(d['temperature_2m_max'][i])}\u00B0"
@@ -678,6 +688,7 @@ def render_landscape(data, aqi=None):
     draw.rectangle((630, 55, 632, H - 30), fill=0)
 
     # --- RIGHT: 3-day forecast ---
+    f_lo, f_hi = forecast_temp_range(h, d)
     rx = 640
     rw = W - rx - 5
     row_h = (H - 90) / 3
@@ -687,7 +698,8 @@ def render_landscape(data, aqi=None):
                   fill=0, font=load_font(24, bold=True))
         draw_icon(draw, daily_icon_code(d, i), rx + rw - 25, cy - 25, 20)
         draw_sparkline(draw, rx + 8, cy + 58, rw - 20, 22,
-                       day_hourly_temps(h, d["time"][i]), mark_now=(i == 0))
+                       day_hourly_temps(h, d["time"][i]), mark_now=(i == 0),
+                       lo=f_lo, hi=f_hi)
         draw.text((rx + 5, cy - 25),
                   f"{round(d['temperature_2m_max'][i])}\u00B0/"
                   f"{round(d['temperature_2m_min'][i])}\u00B0",
